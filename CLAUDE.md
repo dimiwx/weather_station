@@ -126,7 +126,7 @@ Everything goes through one append-only CSV: `/home/dimitris/weather_station/wea
     - Its sheltered anemometer reads ~0.9 m/s below ERA5's 10 m wind.
     - The VEML7700 reads ~60 lux per W/m² of ERA5 sunlight (all-sky), about half of real daylight's ~110–120, so the light normal is on the sensor's scale.
     - The normal is not adjusted for any of these offsets.
-  - **UV** (`uv`, up to 2016–2025, a shorter period): Open-Meteo has no historical UV, and neither has CAMS's reanalysis (EAC4). Open-Meteo's historical-forecast API has hourly `uv_index` from 2021-03-23, but only from GFS, which reads 1.4–1.8× CAMS at winter middays (above even the clear-sky value), so it isn't used.
+  - **UV** (`uv`, 2017–2025, a shorter period): Open-Meteo has no historical UV, and neither has CAMS's reanalysis (EAC4). Open-Meteo's historical-forecast API has hourly `uv_index` from 2021-03-23, but only from GFS, which reads 1.4–1.8× CAMS at winter middays (above even the clear-sky value), so it isn't used.
     - Source: CAMS global atmospheric composition forecasts (`cams-global-atmospheric-composition-forecasts`), from the Atmosphere Data Store (`https://ads.atmosphere.copernicus.eu/api`, same key as `~/.cdsapirc`; the account has accepted the ADS terms and the CAMS licence).
     - What it uses: lead hours 1–24 of each day's 00 UTC run. `uvbed` (UV biologically effective dose, an instantaneous W/m²) × 40 = UV index, interpolated to the station from the 4 points of the 0.4° grid around it.
     - 2025 checks out: about 8 at midday in mid-July, peaking at solar noon (~10:30 UTC), with monthly midday means from ~1.1 (December) to 8.4 (July).
@@ -136,8 +136,9 @@ Everything goes through one append-only CSV: `/home/dimitris/weather_station/wea
     - Requests are slow and old years slower: 2025 queued for 5.4 h and ran for 8 min; 2017 queued ~19 h and was still running 8.5 h later. 2016 ran ~21 h, was restarted by the data store, and failed with no reason given. So the build asks for the newest years first.
     - Resuming: request ids are kept in `climatology/raw/cams_uv_jobs.json`, failures per year in `cams_uv_failures.json`, and the years in `cams_uv_<year>.nc`, so a re-run picks up where it stopped. A year that fails 3 times (`UV_MAX_FAILURES`) is left out. `--skip-uv` builds the rest without UV.
     - The normal grows backwards from 2025 (`uv_block`). The UV columns are written once the 5 newest years are in (`UV_MIN_YEARS`), and rewritten as each older year arrives. An older year that arrives early waits until the years between are in, so there's never a gap a later download would fill. Values must be plausible (highest 5–16). Every write replaces the files in one step, and the dashboard reads the new tables without a restart.
-    - `kalamaria_meta.json` gives each variable's period (`periods`), e.g. `"uv": "2021-2025"`, or `"2016-2025 without 2019"` if a year was left out.
-    - Status: since 2026-11-25 00:11 a build (`python3 -u build_climatology.py`, detached, log in `climatology/raw/build.log`) is fetching the remaining years, 2024 and 2023 first.
+    - `kalamaria_meta.json` gives each variable's period (`periods`), e.g. `"uv": "2017-2025"`, or `"2017-2025 without 2019"` if a year was left out.
+    - 2016 is left out (`UV_FIRST_YEAR` = 2017), although it downloaded. Its summer middays are half the other years' (July 4.8 against 7.3–8.6), while ERA5's sunlight at Kalamaria was only 3–7 % below 2017's in July–August. So CAMS's 2016 UV is wrong, not cloudier. Its file is still cached in `climatology/raw/`.
+    - Status: complete since 2026-11-29 08:17. The years arrived between 2026-11-23 and 11-29 (the last build ran 104 h), 2016 after one failure. The normal is 2017–2025: 15 July at 10 UTC is 8.1 (80 % range 6.6–9.4), 15 January 1.3 (0.6–1.8). Re-running the build only recomputes from the cached files.
 - **Memory:** the archives hold ~3 M rows. A script that keeps them all as Python objects exhausts the Pi's 3.6 GB and freezes it; that happened on 2026-11-22 and needed a reboot. Stream the files, work month by month, and cap the script's memory (`resource.setrlimit(resource.RLIMIT_AS, ...)`), so it fails with MemoryError instead.
 
 ## Derived products (each writes into a folder the dashboard reads)
@@ -149,7 +150,7 @@ Everything goes through one append-only CSV: `/home/dimitris/weather_station/wea
 | `7-day_forecast.py` | Open-Meteo API | `7-day_forecast/Kalamaria_forecast.png` |
 | `nowcast.py` | Gemini (`google.generativeai`), given the latest CSV rows, satellite image, sky-camera frames and Skew-T | `nowcasts/nowcast_*.txt` |
 | `download_satellite2.sh` (runs from `~`) | Infoplaza tiles: newest available quarter-hour (~30 min server lag); `satellite_latest/pre-process_image.py` stamps the time, `process_image.py` georeferences it and burns in the coastline (buffered coastline built once) | `satellite_latest/satellite_greece.jpg` → `assets/latest_satellite.png`, plus an animation frame `satellite_latest/history/<YYYYmmddHHMM>.jpg` (1600 px, newest 12 kept; the script passes the image time to `process_image.py`). The dashboard's Satellite tab loops the newest 5 frames |
-| `build_climatology.py` (by hand, see Climatology above) | Open-Meteo archive API: ERA5-Land and ERA5, 1991–2020; UV from CAMS forecasts (Atmosphere Data Store), up to 2016–2025, newest years first | `climatology/kalamaria_{hourly,daily}.csv`, `kalamaria_meta.json` (committed; the dashboard needs them) |
+| `build_climatology.py` (by hand, see Climatology above) | Open-Meteo archive API: ERA5-Land and ERA5, 1991–2020; UV from CAMS forecasts (Atmosphere Data Store), 2017–2025 | `climatology/kalamaria_{hourly,daily}.csv`, `kalamaria_meta.json` (committed; the dashboard needs them) |
 | `camera_capture.sh` (runs from `~`) | `libcamera-still` every 5 min, 04–18 UTC | `whole_sky_camera/*.jpg` (keeps the 30 newest; files named `THUNDER*` are never pruned) |
 
 ## Secrets

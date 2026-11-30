@@ -16,7 +16,7 @@ Sources (Open-Meteo's archive API, hourly, the grid cell nearest 40.58 N, 22.95 
   - light: ERA5 shortwave radiation x LUX_PER_WM2. The station's light sensor (VEML7700) reads ~60 lux per W/m²
     of ERA5 sunlight (all-sky average, 2025-03 to 2026-11), about half of real daylight's ~110-120 lux per W/m²,
     so the climatology is put on the sensor's scale and stays comparable with its readings.
-  - UV index (2016-2025, a shorter period: no reanalysis has UV, and Open-Meteo has no historical UV): CAMS
+  - UV index (2017-2025, a shorter period: no reanalysis has UV, and Open-Meteo has no historical UV): CAMS
     global atmospheric composition forecasts from the Copernicus Atmosphere Data Store (ADS), the first 24 hours
     of each day's 00 UTC run, UV biologically effective dose x 40 = UV index, interpolated to the station from
     the ~0.4° grid. It needs the ADS key (the same as ~/.cdsapirc's) and the ADS terms and the CAMS licence
@@ -63,7 +63,9 @@ SOURCES = {
 VARS = ["t", "rh", "p", "ws", "lux"]
 DECIMALS = {"t": 2, "rh": 1, "p": 2, "ws": 2, "lux": 0, "uv": 2}
 
-UV_FIRST_YEAR, UV_LAST_YEAR = 2016, 2025
+UV_FIRST_YEAR, UV_LAST_YEAR = 2017, 2025
+# 2016 is left out: its summer middays are half the other years' (July 4.8 against 7.3-8.6), while ERA5's sunlight
+# at Kalamaria was only 3-7 % below 2017's in July-August, so CAMS's 2016 UV is wrong, not cloudier.
 ADS_URL = "https://ads.atmosphere.copernicus.eu/api"
 ADS_DATASET = "cams-global-atmospheric-composition-forecasts"
 UV_AREA = [41.0, 22.6, 40.2, 23.4]   # north, west, south, east: the grid points around the station
