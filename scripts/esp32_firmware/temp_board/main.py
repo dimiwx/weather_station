@@ -26,6 +26,8 @@ Changes of 2026-12-11:
   data included, in case it was replaced). Each change is printed once, not an error line every cycle.
 - An MCP9808 read that fails or gives exactly 0.00 (what an I2C glitch on this board gives) is repeated once,
   50 ms later. A genuine 0.00 reads about 0 again and is kept; the Pi's logger also filters 0.00 glitches.
+- The I2C clock is 50 kHz instead of 100 kHz, for more margin on the long cable to the sensors (slower edges
+  tolerate more cable capacitance and weaker pull-ups). It won't cure the BME280's dropouts when it gets wet.
 """
 
 # ----------------------------
@@ -33,7 +35,7 @@ Changes of 2026-12-11:
 # ----------------------------
 SCL_PIN = 22
 SDA_PIN = 21
-I2C_FREQ = 100_000
+I2C_FREQ = 50_000           # 100_000 until 2026-12-11 (see above)
 
 MCP9808_ADDR = 0x18
 BME_ADDR_CANDIDATES = (0x76, 0x77)
