@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Weather station
+Comment=Starts the weather station's scripts, each in its own terminal (run_weather_station.sh)
+Exec=/home/dimitris/run_weather_station.sh
+Terminal=false
+X-GNOME-Autostart-enabled=true

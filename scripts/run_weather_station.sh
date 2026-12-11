@@ -1,53 +1,67 @@
 #!/bin/bash
 
-# This script automates launching all necessary scripts for the weather station,
-# each in its own separate terminal window. This is ideal for scripts that need
-# to run continuously in the background.
+# Launches the weather station's scripts, each in its own terminal window.
 #
-# NOTE: This script uses 'gnome-terminal'. If you use a different terminal
-# emulator (like konsole, xterm, terminator), you will need to replace
-# 'gnome-terminal' with the appropriate command for your system.
+# It runs at every boot from the desktop's autostart (~/.config/autostart/weather-station.desktop), once the
+# desktop has logged in (automatic login), because gnome-terminal needs the desktop's display. The old systemd
+# service (weatherstation.service) ran before the display existed, so every terminal failed with "Cannot open
+# display"; it is disabled since 2026-12-11. You can also run this by hand from a desktop terminal.
+#
+# If the station's scripts are already running, it lists them and launches nothing, so a second launch can't
+# start a second copy of every writer. Use --force to launch anyway.
+#
+# NOTE: This script uses 'gnome-terminal'. If you use a different terminal emulator (like konsole, xterm,
+# terminator), you will need to replace 'gnome-terminal' with the appropriate command for your system.
+
+cd "$HOME" || exit 1
+
+# Started from the desktop there is no terminal to show messages, so they go to a log
+if [ ! -t 1 ]; then
+    exec >> "$HOME/run_weather_station.log" 2>&1
+fi
+echo "=== $(date '+%Y-%m-%d %H:%M:%S') ==="
+
+# Only interpreters running the scripts count, not e.g. an editor that has one open
+running=$(pgrep -u "$USER" -af '^(/usr/bin/)?(python[0-9.]*|bash) ([^ ]*/)?(wind\.py|auto_usb_logger\.sh|usb_weather_logger_dual\.py|auto_plotly\.py|timeseries_plotly_optimised\.py|auto_telegram\.sh|notif_telegram\.py)( |$)')
+if [ -n "$running" ] && [ "$1" != "--force" ]; then
+    echo "The station's scripts are already running, so nothing was launched (use --force to launch anyway):"
+    echo "$running"
+    exit 1
+fi
+
+# ngrok and the uploaders need the network; give it up to a minute after login
+for _ in $(seq 60); do
+    ip route | grep -q '^default' && break
+    sleep 1
+done
+ip route | grep -q '^default' || echo "No network after 60 s; launching anyway."
+
+failed=0
+launch() {   # launch <window title> <command>
+    echo "Launching $1..."
+    if ! gnome-terminal --title="$1" -- /bin/bash -c "$2; exec /bin/bash"; then
+        echo "  FAILED: no terminal for $1"
+        failed=1
+    fi
+}
 
 echo "--- Launching Weather Station Scripts in New Terminals ---"
+launch "Wind Data" "python wind.py"
+launch "ESP32 Logger" "bash auto_usb_logger.sh"
+launch "Air Quality" "python air_quality.py"
+launch "Rainfall" "python rainfall2.py"
+launch "Lightning Detection" "bash auto_lightning.sh"
+launch "Camera Capture" "bash camera_capture.sh"
+launch "Satellite Download" "bash download_satellite2.sh"
+launch "WU Upload" "python upload_WU.py"
+launch "Ngrok Tunnel" "ngrok http --url=weather-krini.ngrok.io 8050"
 
-echo "Launching wind data script..."
-gnome-terminal --title="Wind Data" -- /bin/bash -c "python wind.py; exec /bin/bash"
+cd weather_station || exit 1
+launch "Plotly Graphs" "python auto_plotly.py"
+launch "Telegram Notifier" "bash auto_telegram.sh"
 
-echo "Launching ESP32 USB logger..."
-gnome-terminal --title="ESP32 Logger" -- /bin/bash -c "bash auto_usb_logger.sh; exec /bin/bash"
-
-echo "Launching air quality script..."
-gnome-terminal --title="Air Quality" -- /bin/bash -c "python air_quality.py; exec /bin/bash"
-
-echo "Launching rainfall script..."
-gnome-terminal --title="Rainfall" -- /bin/bash -c "python rainfall2.py; exec /bin/bash"
-
-echo "Launching lightning detection script..."
-gnome-terminal --title="Lightning Detection" -- /bin/bash -c "bash auto_lightning.sh; exec /bin/bash"
-
-echo "Launching camera capture script..."
-gnome-terminal --title="Camera Capture" -- /bin/bash -c "bash camera_capture.sh; exec /bin/bash"
-
-echo "Launching satellite imagery download..."
-gnome-terminal --title="Satellite Download" -- /bin/bash -c "bash download_satellite2.sh; exec /bin/bash"
-
-echo "Launching Weather Underground upload script..."
-gnome-terminal --title="WU Upload" -- /bin/bash -c "python upload_WU.py; exec /bin/bash"
-
-
-
-echo "Launching ngrok tunnel..."
-gnome-terminal --title="Ngrok Tunnel" -- /bin/bash -c "ngrok http --url=weather-krini.ngrok.io 8050; exec /bin/bash"
-
-cd weather_station
-
-echo "Launching Plotly graph generator..."
-gnome-terminal --title="Plotly Graphs" -- /bin/bash -c "python auto_plotly.py; exec /bin/bash"
-
-echo "Launching Telegram notification script..."
-gnome-terminal --title="Telegram Notifier" -- /bin/bash -c "bash auto_telegram.sh; exec /bin/bash"
-
+if [ "$failed" = 1 ]; then
+    echo "--- Some scripts could NOT be launched (see above). ---"
+    exit 1
+fi
 echo "--- All scripts have been launched in separate terminals. ---"
-
-
-wait
