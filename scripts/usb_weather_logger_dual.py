@@ -1,7 +1,19 @@
 #!/usr/bin/env python3
 """
-Reads the two ESP32 boards over USB serial, converts their local timestamps to UTC and appends their CSV
-rows to weather_station_data.csv. Runs from ~/auto_usb_logger.sh, which restarts it if it ever exits.
+Reads the two ESP32 boards over USB serial and appends their CSV rows to weather_station_data.csv, each
+stamped with the Pi's own time (UTC) as it arrives. Runs from ~/auto_usb_logger.sh, which restarts it if it
+ever exits.
+
+Timestamps (2026-12-11): the boards' clocks are set by hand in Thonny, in local time. They were lost at every
+power cycle (a Pi reboot power-cycles the boards) and stayed an hour off after each daylight-saving change
+until reset. A row reaches the Pi within a second of being printed, so the Pi's NTP-synchronised clock is now
+used instead. The board's own timestamp is only compared with it: the event log notes when a board's clock is
+unset or more than CLOCK_TOLERANCE_S off. Two exceptions:
+- Just after a boot the Pi's clock isn't synchronised yet (no clock battery; it resumes from the last saved
+  time, and NTP corrected it 4.5 min after the 2026-12-11 boot). Meanwhile the board's clock is used if it is
+  set; otherwise the row is skipped.
+- Rows arriving within OPEN_SETTLE_S of opening a port may have waited in the USB chip while nobody read it, so
+  they're kept only when the board's clock confirms they're fresh.
 
 Robustness (2026-11-19):
 - A read error (cable glitch, USB reset, a second program on the port) no longer ends a board's reader:
@@ -14,6 +26,7 @@ Robustness (2026-11-19):
 - Events go to EVENT_LOG: errors, reconnects, other programs on a port, lines that aren't CSV rows, and
   gaps of over ROW_GAP_LOG_S in a board's rows (with how many lines arrived meanwhile).
 """
+import ctypes
 import os
 import re
 import subprocess
@@ -22,7 +35,7 @@ import time
 import argparse
 import threading
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 import serial
@@ -42,8 +55,10 @@ DEFAULT_OUTPUT_TZ = "UTC"
 DEFAULT_PORT_A = "/dev/serial/by-path/platform-fd500000.pcie-pci-0000:01:00.0-usb-0:1.4:1.0-port0"  # UV/light/rain board
 DEFAULT_PORT_B = "/dev/serial/by-path/platform-fd500000.pcie-pci-0000:01:00.0-usb-0:1.2:1.0-port0"  # BME280/MCP9808 board
 
-# A board whose clock was never set (e.g. after a reset) counts from 2000-01-01; rows dated before this are dropped.
+# A board whose clock was never set (e.g. after a reset) counts from 2000-01-01; a date before this means "unset".
 MIN_VALID_YEAR = 2020
+CLOCK_TOLERANCE_S = 120   # a board clock further than this from the Pi's is reported (rows use the Pi's time)
+OPEN_SETTLE_S = 2         # rows this soon after opening a port may be old (see the docstring)
 
 # CSV lines start with: YYYY-MM-DD HH:MM:SS,
 CSV_TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},")
@@ -151,11 +166,17 @@ def usb_reset(port):
     return f"USB reset of {dev} done" if r.returncode == 0 else f"USB reset of {dev} failed: {r.stderr.strip()[:120]}"
 
 
-def convert_athens_to_utc(ts_str: str, input_tz: ZoneInfo, output_tz: ZoneInfo) -> str:
-    local_naive = datetime.strptime(ts_str, "%Y-%m-%d %H:%M:%S")
-    local_dt = local_naive.replace(tzinfo=input_tz)
-    utc_dt = local_dt.astimezone(output_tz)
-    return utc_dt.strftime("%Y-%m-%d %H:%M:%S")
+_libc = ctypes.CDLL(None, use_errno=True)
+_timex = ctypes.create_string_buffer(512)   # larger than struct timex; all zero = only read the state
+
+
+def pi_clock_synced():
+    """True once the kernel says the system clock is synchronised (adjtimex state 5, TIME_ERROR, means it isn't;
+    the same as timedatectl's "System clock synchronized"). True if it can't tell."""
+    try:
+        return _libc.adjtimex(_timex) != 5
+    except Exception:
+        return True
 
 
 def process_name(pid: int) -> str:
@@ -204,6 +225,55 @@ class Reader(threading.Thread):
         self.last_mcp = None            # (time.monotonic(), value) of the last accepted MCP9808 reading
         self.absorbed = 0               # corrupted packets that only hit a routine line, since the last report
         self.absorbed_since = time.monotonic()
+        self.opened_at = 0.0            # time.monotonic() when the port was last opened
+        self.clock_state = None         # the board clock against the Pi's: "ok", "off" or "unset"
+        self.waiting_for_pi = False     # rows are being skipped until the Pi's clock is synchronised
+
+    def board_time(self, ts):
+        """The board's timestamp as an aware UTC datetime, or None if its clock isn't set or it doesn't parse."""
+        try:
+            local = datetime.strptime(ts, "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            return None
+        if local.year < MIN_VALID_YEAR:
+            return None
+        return local.replace(tzinfo=self.input_tz).astimezone(timezone.utc)
+
+    def check_board_clock(self, board_utc, arrived):
+        """Logs when the board's clock becomes unset, wrong or right again (rows use the Pi's time regardless)."""
+        if board_utc is None:
+            state, detail = "unset", "is not set"
+        else:
+            offset = (board_utc - arrived).total_seconds()
+            state = "off" if abs(offset) > CLOCK_TOLERANCE_S else "ok"
+            detail = f"is {offset / 60:+.1f} min off the Pi's" if state == "off" else "agrees with the Pi's again"
+        if state != self.clock_state:
+            if state != "ok" or self.clock_state is not None:
+                log_event(f"[{self.label}] the board's clock {detail}"
+                          + ("; its rows are stamped with the Pi's time" if state != "ok" else ""))
+            self.clock_state = state
+
+    def row_time(self, ts, line):
+        """The UTC time to write for a row whose board timestamp is `ts`, or None to skip the row."""
+        arrived = datetime.now(timezone.utc)
+        board_utc = self.board_time(ts)
+        fresh = board_utc is not None and abs((board_utc - arrived).total_seconds()) <= CLOCK_TOLERANCE_S
+        if time.monotonic() - self.opened_at < OPEN_SETTLE_S and not fresh:
+            log_event(f"[{self.label}] row skipped: it arrived as the port opened and may be old: {line[:80]!r}")
+            return None
+        if not pi_clock_synced():
+            if board_utc is None:
+                if not self.waiting_for_pi:
+                    log_event(f"[{self.label}] the Pi's clock isn't synchronised yet and the board's isn't set: "
+                              "rows are skipped until the Pi's clock is synchronised")
+                    self.waiting_for_pi = True
+                return None
+            return board_utc   # the board's clock, until the Pi's is synchronised
+        if self.waiting_for_pi:
+            log_event(f"[{self.label}] the Pi's clock is synchronised: rows are written again")
+            self.waiting_for_pi = False
+        self.check_board_clock(board_utc, arrived)
+        return arrived
 
     def filter_zero_glitch(self, parts):
         """Blanks an MCP9808 reading of exactly 0.00 that is a bus glitch (see ZERO_GLITCH_JUMP)."""
@@ -243,6 +313,7 @@ class Reader(threading.Thread):
                 continue
             try:
                 ser = serial.Serial(self.port, self.baud, timeout=1)
+                self.opened_at = time.monotonic()
             except (serial.SerialException, OSError) as e:
                 self.report(f"cannot open the port ({e}); retrying every {RETRY_S} s")
                 time.sleep(RETRY_S)
@@ -300,8 +371,8 @@ class Reader(threading.Thread):
                 rest = line.lstrip("�")
                 if line.startswith("Time not set yet"):   # the UV board without a clock, every 5 s
                     if not self.no_clock:
-                        log_event(f"[{self.label}] the board's clock is not set (it was reset?): no rows until "
-                                  "Thonny sets it")
+                        log_event(f"[{self.label}] the board's clock is not set (it was reset?) and its script "
+                                  "prints no rows until it is (Thonny sets it)")
                         self.no_clock = True
                 elif ROUTINE_LINE_RE.match(line):
                     pass
@@ -320,21 +391,15 @@ class Reader(threading.Thread):
                 return
 
             parts = line.split(",")
-            ts_local = parts[0].strip()
-            if int(ts_local[:4]) < MIN_VALID_YEAR:
-                print(f"[{self.label}] clock not set, skipping: {line}", flush=True)
-                if not self.no_clock:
-                    log_event(f"[{self.label}] the board's clock is not set (it was reset?): rows are skipped "
-                              "until Thonny sets it")
-                    self.no_clock = True
-                if self.keep_bad:
-                    self.append(f"# [{self.label}] NOCLOCK {line}")
-                return
             if self.no_clock:
-                log_event(f"[{self.label}] the board's clock is set again")
+                log_event(f"[{self.label}] the board prints rows again")
                 self.no_clock = False
-
-            parts[0] = convert_athens_to_utc(ts_local, self.input_tz, self.output_tz)
+            stamp = self.row_time(parts[0].strip(), line)
+            if stamp is None:
+                if self.keep_bad:
+                    self.append(f"# [{self.label}] SKIPPED {line}")
+                return
+            parts[0] = stamp.strftime("%Y-%m-%d %H:%M:%S")
             self.filter_zero_glitch(parts)
             out_line = ",".join(parts)
             self.append(out_line)
@@ -355,7 +420,7 @@ class Reader(threading.Thread):
 def main():
     global EVENT_LOG
     ap = argparse.ArgumentParser(
-        description="Dual USB logger for two ESP32s: read two serial ports concurrently, convert Athens->UTC, append to one CSV."
+        description="Dual USB logger for two ESP32s: read two serial ports concurrently, stamp each row with the Pi's UTC time, append to one CSV."
     )
 
     ap.add_argument("--port-a", default=DEFAULT_PORT_A, help="First serial port (default: UV/light/rain board, USB socket 1-1.4).")
@@ -366,8 +431,10 @@ def main():
     ap.add_argument("--baud", type=int, default=DEFAULT_BAUD, help="Baud rate (default 115200).")
     ap.add_argument("--outfile", default=DEFAULT_OUTFILE, help="Output CSV path.")
     ap.add_argument("--event-log", default=DEFAULT_EVENT_LOG, help="Where errors, reconnects and gaps are logged.")
-    ap.add_argument("--input-tz", default=DEFAULT_INPUT_TZ, help=f"Incoming timestamp tz (default {DEFAULT_INPUT_TZ}).")
-    ap.add_argument("--output-tz", default=DEFAULT_OUTPUT_TZ, help="Output tz (default UTC).")
+    ap.add_argument("--input-tz", default=DEFAULT_INPUT_TZ,
+                    help=f"Time zone of the boards' clocks, used to compare them with the Pi's and just after a boot "
+                         f"(default {DEFAULT_INPUT_TZ}).")
+    ap.add_argument("--output-tz", default=DEFAULT_OUTPUT_TZ, help="Unused: rows are always written in UTC.")
     ap.add_argument("--keep-bad", action="store_true", help="Also write non-CSV lines into the CSV as comments starting with #.")
     args = ap.parse_args()
 
@@ -376,7 +443,7 @@ def main():
     outfile.parent.mkdir(parents=True, exist_ok=True)
 
     print("Writing to:", outfile)
-    print(f"Convert {args.input_tz} -> {args.output_tz}")
+    print(f"Rows are stamped with the Pi's time (UTC); the boards' clocks are read as {args.input_tz}")
     print("A:", args.port_a, "ID:", args.id_a)
     print("B:", args.port_b, "ID:", args.id_b)
     print("Events are logged to:", EVENT_LOG)
