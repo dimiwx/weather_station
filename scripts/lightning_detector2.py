@@ -104,8 +104,10 @@ sensor.set_outdoors()
 sensor.disturber_en()
 sensor.set_tuning_caps(AS3935_CAPACITANCE)
 sensor.set_noise_floor_lv1(3)
-sensor.set_watchdog_threshold(3)
-sensor.set_spike_rejection(3)
+# Raised from 3 to 5 on 2026-12-28 to reject more disturbers. Higher (up to about 10) rejects more, but also
+# misses more weak or distant lightning.
+sensor.set_watchdog_threshold(5)
+sensor.set_spike_rejection(5)
 print("Sensor configured.")
 
 # Setup GPIO interrupt
