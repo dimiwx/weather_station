@@ -170,7 +170,7 @@ Everything goes through one append-only CSV: `/home/dimitris/weather_station/wea
 | `nowcast.py` | Gemini (`google.generativeai`), given the latest CSV rows, satellite image, sky-camera frames and Skew-T | `nowcasts/nowcast_*.txt` |
 | `download_satellite2.sh` (runs from `~`) | Infoplaza tiles: newest available quarter-hour (~30 min server lag); `satellite_latest/pre-process_image.py` stamps the time, `process_image.py` georeferences it and burns in the coastline (buffered coastline built once) | `satellite_latest/satellite_greece.jpg` → `assets/latest_satellite.png`, plus an animation frame `satellite_latest/history/<YYYYmmddHHMM>.jpg` (1600 px, newest 12 kept; the script passes the image time to `process_image.py`). The dashboard's Satellite tab loops the newest 5 frames |
 | `build_climatology.py` (by hand, see Climatology above) | Open-Meteo archive API: ERA5-Land and ERA5, 1991–2020; UV from CAMS forecasts (Atmosphere Data Store), 2017–2025 | `climatology/kalamaria_{hourly,daily}.csv`, `kalamaria_meta.json` (committed; the dashboard needs them) |
-| `camera_capture.sh` (runs from `~`) | `libcamera-still` every 5 min, day and night (see Whole-sky camera below) | `whole_sky_camera/*.jpg` (keeps the 30 newest; files named `THUNDER*` are never pruned) |
+| `camera_capture.sh` (runs from `~`) | `libcamera-still` every 5 min, day and night (see Whole-sky camera below) | `whole_sky_camera/*.jpg` (keeps the 600 newest, about 2 days; files named `THUNDER*` are never pruned) |
 
 ## Whole-sky camera
 
@@ -180,6 +180,7 @@ A Camera Module 3 Wide (`imx708_wide`), looking at the zenith. Until 2026-12-26 
 - **Switching** goes by the photos, not by the clock. A day photo at its exposure limit with a median brightness under 90 (of 255) is replaced at once by a night one. The day settings return when the sky needs less than 0.5 gain-seconds.
 - **Night settings:** manual exposure, fixed white balance (`--awbgains 2.0,2.0`), focus at infinity, no HDR. `assess()` works out the next exposure from each photo's median, aiming at 130, with a brightness curve measured on 2026-12-26 (`CURVE`). It goes up to 20 s at gain 1, then to gain 4, then to 60 s, then to gain 8. A photo that is far off is retaken at once, at most twice.
 - Measured on 2026-12-26 under an overcast sky lit by the city, before moonrise: about 15 s at gain 1. A clear sky, moonlight and dawn were only tested in a simulation.
+- Since 2026-12-28 the script keeps the 600 newest photos (~500 MB; it was 30, only 2.5 h, so a night's photos were gone by the next midday) and logs one line per photo to `~/camera_capture.log` (settings used, median brightness, next exposure), which trims itself.
 - A photo is taken into a hidden file (`.shot.jpg`, `.best.jpg`) and renamed when final, so the dashboard never shows one that is being retaken.
 - The camera does one thing at a time: `lightning_detector2.py`'s `THUNDER*` photo fails during a night exposure (about 5% of the time at 15 s).
 - **Stray lights** near the camera spoil the left third and the top of the night photos: a strong red one near the top edge, right of centre (the pink spot in dusk photos), another red one at the left edge, and green ones left of centre. The strong red one isn't the Pi's own LED (switching the Pi's LEDs off changed nothing). They need covering with tape.

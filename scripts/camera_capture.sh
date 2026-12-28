@@ -11,11 +11,17 @@
 
 IMG_DIR="/home/dimitris/weather_station/whole_sky_camera"
 PERIOD_S=300
-KEEP=30                                # newest regular photos kept; THUNDER* photos are never deleted
+KEEP=600                               # newest regular photos kept (~2 days, ~500 MB); THUNDER* are never deleted
+LOG="/home/dimitris/camera_capture.log" # one line per photo
+LOG_LINES=5000                         # beyond this, the log is cut to its newest half
 SHOT="$IMG_DIR/.shot.jpg"              # hidden, so the dashboard never sees a photo that may be retaken
 BEST="$IMG_DIR/.best.jpg"
 
 mkdir -p "$IMG_DIR"
+
+say() {   # print a status line in the window and add it to the log
+    echo "$(date '+%F %T') $*" | tee -a "$LOG"
+}
 
 day_photo() {
     timeout 60 libcamera-still --width 2304 --height 1296 --metering matrix --ev -2.0 --autofocus-mode auto --hdr --quality 100 --lens-position -100.0 --awb daylight --nopreview -o "$SHOT"
@@ -93,14 +99,14 @@ while true; do
         USED=$MODE
         if [ "$MODE" = day ]; then day_photo; else night_photo "$SHUTTER" "$GAIN"; fi
         if [ ! -s "$SHOT" ]; then
-            echo "$(date '+%F %T') no photo (camera busy?)"
+            say "no photo (camera busy?)"
             break
         fi
         mv -f -- "$SHOT" "$BEST"
         BEST_TIME=$TIMESTAMP
-        VERDICT=$(assess "$BEST" "$USED") || { echo "$(date '+%F %T') could not assess the photo; settings unchanged"; break; }
+        VERDICT=$(assess "$BEST" "$USED") || { say "could not assess the photo; settings unchanged"; break; }
         read -r MODE RETAKE SHUTTER GAIN MEDIAN <<< "$VERDICT"
-        echo "$(date '+%F %T') $USED photo, brightness $MEDIAN; next: $MODE$([ "$MODE" = night ] && echo " $((SHUTTER / 1000)) ms, gain $GAIN")"
+        say "$USED photo, brightness $MEDIAN; next: $MODE$([ "$MODE" = night ] && echo " $((SHUTTER / 1000)) ms, gain $GAIN")"
         [ "$RETAKE" = 1 ] || break
     done
     [ -s "$BEST" ] && mv -- "$BEST" "$IMG_DIR/$BEST_TIME.jpg"
@@ -109,6 +115,10 @@ while true; do
     NON_THUNDER_IMAGES=$(ls -t "$IMG_DIR"/*.jpg 2>/dev/null | grep -v "/THUNDER")
     if [ "$(echo "$NON_THUNDER_IMAGES" | wc -l)" -gt "$KEEP" ]; then
         echo "$NON_THUNDER_IMAGES" | tail -n +$((KEEP + 1)) | xargs rm --
+    fi
+
+    if [ "$(wc -l < "$LOG")" -gt "$LOG_LINES" ]; then
+        tail -n $((LOG_LINES / 2)) "$LOG" > "$LOG.tmp" && mv -- "$LOG.tmp" "$LOG"
     fi
 
     REST=$(( PERIOD_S - (SECONDS - START) ))
